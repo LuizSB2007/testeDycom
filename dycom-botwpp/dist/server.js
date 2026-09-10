@@ -35,13 +35,13 @@ function createApp() {
      * Endpoint de verificação do Webhook pela Meta.
      * Chamado uma única vez durante a configuração no painel de desenvolvedor.
      */
-    app.get('/webhook', webhook_controller_1.verifyWebhook);
+    app.get('/', webhook_controller_1.verifyWebhook);
     /**
      * POST /webhook
      * Endpoint principal que recebe todos os eventos do WhatsApp (mensagens,
      * status, etc.) enviados pela Meta em tempo real.
      */
-    app.post('/webhook', webhook_controller_1.receiveWebhook);
+    app.post('/', webhook_controller_1.receiveWebhook);
     // ----------------------------------------------------------
     // Rota de health check
     // ----------------------------------------------------------
@@ -100,17 +100,12 @@ async function bootstrap() {
     try {
         const app = createApp();
         app.listen(env_1.env.PORT, () => {
-            console.log(`[Server] ✅ Servidor iniciado na porta ${env_1.env.PORT}`);
-            console.log(`[Server] 🔗 Webhook endpoint: POST http://localhost:${env_1.env.PORT}/webhook`);
-            console.log(`[Server] 🔍 Verify endpoint:  GET  http://localhost:${env_1.env.PORT}/webhook`);
-            console.log(`[Server] 💚 Health check:     GET  http://localhost:${env_1.env.PORT}/health`);
-            console.log('');
-            console.log('[Server] 📱 Aguardando mensagens do WhatsApp...');
+            console.log(`Servidor iniciado na porta ${env_1.env.PORT}`);
         });
     }
     catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        console.error(`[Server] 💥 Falha crítica na inicialização: ${message}`);
+        console.error(`Falha crítica na inicialização: ${message}`);
         process.exit(1);
     }
 }

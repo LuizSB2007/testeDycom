@@ -4,6 +4,7 @@
 
 import axios, { AxiosInstance } from 'axios';
 import fs from 'fs';
+import path from 'path';
 import FormData from 'form-data';
 import { env } from '../config/env';
 import type {
@@ -56,14 +57,103 @@ export async function sendTextMessage(
       '/messages',
       body
     );
-    console.log(`[MetaService] ✅ Mensagem de texto enviada para ${to}`);
     return response.data;
   } catch (error: unknown) {
     const message =
       axios.isAxiosError(error)
         ? JSON.stringify(error.response?.data ?? error.message)
         : String(error);
-    console.error(`[MetaService] ❌ Falha ao enviar mensagem de texto para ${to}: ${message}`);
+    console.error(`Falha ao enviar mensagem de texto para ${to}: ${message}`);
+    throw error;
+  }
+}
+
+/**
+ * Envia uma mensagem com botões interativos para um número de telefone.
+ *
+ * @param to       - Número de destino
+ * @param bodyText - Texto principal da mensagem
+ * @param buttons  - Array de strings (títulos dos botões, máx 20 chars, máx 3 botões)
+ */
+export async function sendInteractiveButtons(
+  to: string,
+  bodyText: string,
+  buttons: string[]
+): Promise<MetaSendMessageResponse> {
+  const actionButtons = buttons.slice(0, 3).map((title, index) => ({
+    type: 'reply',
+    reply: {
+      id: `btn_${index}_${title.replace(/\s+/g, '').substring(0, 10)}`,
+      title: title.substring(0, 20),
+    },
+  }));
+
+  const body = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'button',
+      body: { text: bodyText },
+      action: { buttons: actionButtons },
+    },
+  };
+
+  try {
+    const response = await metaClient.post<MetaSendMessageResponse>('/messages', body);
+    return response.data;
+  } catch (error: unknown) {
+    const message =
+      axios.isAxiosError(error)
+        ? JSON.stringify(error.response?.data ?? error.message)
+        : String(error);
+    throw error;
+  }
+}
+
+/**
+ * Envia uma mensagem com lista interativa para um número de telefone.
+ *
+ * @param to         - Número de destino
+ * @param bodyText   - Texto principal da mensagem
+ * @param buttonText - Texto do botão que abre a lista
+ * @param rows       - Opções da lista (ID e Título)
+ */
+export async function sendInteractiveList(
+  to: string,
+  bodyText: string,
+  buttonText: string,
+  rows: { id: string; title: string }[]
+): Promise<MetaSendMessageResponse> {
+  const body = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'list',
+      body: { text: bodyText },
+      action: {
+        button: buttonText.substring(0, 20),
+        sections: [
+          {
+            title: 'Opções',
+            rows: rows.map(r => ({ id: r.id, title: r.title.substring(0, 24) })),
+          },
+        ],
+      },
+    },
+  };
+
+  try {
+    const response = await metaClient.post<MetaSendMessageResponse>('/messages', body);
+    return response.data;
+  } catch (error: unknown) {
+    const message =
+      axios.isAxiosError(error)
+        ? JSON.stringify(error.response?.data ?? error.message)
+        : String(error);
     throw error;
   }
 }
@@ -100,14 +190,12 @@ async function uploadMedia(
         timeout: 30_000,
       }
     );
-    console.log(`[MetaService] ✅ Mídia enviada — ID: ${response.data.id}`);
     return response.data.id;
   } catch (error: unknown) {
     const message =
       axios.isAxiosError(error)
         ? JSON.stringify(error.response?.data ?? error.message)
         : String(error);
-    console.error(`[MetaService] ❌ Falha no upload de mídia: ${message}`);
     throw error;
   }
 }
@@ -174,4 +262,55 @@ export async function sendClinicNotification(
     `_O PDF completo está sendo enviado em seguida._`;
 
   await sendTextMessage(env.CLINIC_PHONE_NUMBER, message);
+}
+
+/**
+ * Faz o download de uma mídia da Meta Cloud API e salva temporariamente no disco.
+ * Retorna o caminho do arquivo baixado.
+ *
+ * @param mediaId ID da mídia recebido no webhook
+ */
+export async function downloadMedia(mediaId: string): Promise<string> {
+  try {
+    // 1. Obtém a URL de download da mídia
+    const response = await axios.get(`${env.META_API_URL}/${mediaId}`, {
+      headers: {
+        Authorization: `Bearer ${env.WHATSAPP_TOKEN}`,
+      },
+    });
+    const mediaUrl = response.data.url;
+
+    // 2. Faz o download do arquivo binário
+    const fileResponse = await axios.get(mediaUrl, {
+      headers: {
+        Authorization: `Bearer ${env.WHATSAPP_TOKEN}`,
+      },
+      responseType: 'stream',
+      timeout: 30_000,
+    });
+
+    const outputDir = process.platform === 'win32' ? path.resolve(process.cwd(), 'tmp') : '/tmp';
+    if (!fs.existsSync(outputDir)) {
+      fs.mkdirSync(outputDir, { recursive: true });
+    }
+
+    const filePath = path.join(outputDir, `photo_${mediaId}_${Date.now()}.jpg`);
+    const writer = fs.createWriteStream(filePath);
+
+    fileResponse.data.pipe(writer);
+
+    return new Promise((resolve, reject) => {
+      writer.on('finish', () => resolve(filePath));
+      writer.on('error', (err) => {
+        console.error(`[MetaService] Erro ao salvar mídia: ${err}`);
+        reject(err);
+      });
+    });
+  } catch (error: unknown) {
+    const message = axios.isAxiosError(error)
+      ? JSON.stringify(error.response?.data ?? error.message)
+      : String(error);
+    console.error(`[MetaService] Falha ao baixar mídia ${mediaId}: ${message}`);
+    throw error;
+  }
 }

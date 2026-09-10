@@ -1,6 +1,8 @@
 "use strict";
 // ============================================================
 // services/pdf.service.ts — Geração de PDF de Anamnese
+// Layout baseado em: ficha_correta.pdf (Dycom - Anamnese Odontológica)
+// Paleta: roxo (fundo/destaque) + laranja (secundária) + branco/preto (texto)
 // ============================================================
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
@@ -13,23 +15,43 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 /**
  * Diretório onde os PDFs gerados serão armazenados temporariamente.
- * Usa /tmp em ambientes Linux/Mac ou uma pasta local "tmp" no projeto.
  */
 const OUTPUT_DIR = process.platform === 'win32'
     ? path_1.default.resolve(process.cwd(), 'tmp')
     : '/tmp';
 /**
- * Garante que o diretório de saída exista, criando-o caso necessário.
+ * Paleta de cores do documento.
  */
+const COLORS = {
+    purple: '#5B2A86',
+    orange: '#F5821F',
+    white: '#FFFFFF',
+    black: '#1A1A1A',
+    grayText: '#4A4A4A',
+};
+/**
+ * Dados fixos da clínica, extraídos do cabeçalho da ficha_correta.pdf.
+ */
+const CLINIC_INFO = {
+    nome: 'DYCOM',
+    slogan: 'Diagnóstico Digital da Face',
+    responsavelTecnico: 'Dra. Nídia Marinho — CRO ES 5104 / EPAO ES 3230',
+    endereco: 'R. Atalides Moreira de Souza, 75 / Lojas 38 e 39 — Highline Mall, Enseada do Suá, Vitória - ES',
+    horario: '2ªf. a 6ªf. 08:00 às 18:30 | Sáb. 09:00 às 13:00',
+    instagram: '@dycom.radiologia',
+    whatsappPacientes: '(27) 99759-5700',
+    observacaoEstacionamento: 'Estacionamento gratuito para os pacientes durante a realização dos exames.',
+};
+const MARGIN = 50;
+// ----------------------------------------------------------
+// Utilitários de layout
+// ----------------------------------------------------------
 function ensureOutputDir() {
     if (!fs_1.default.existsSync(OUTPUT_DIR)) {
         fs_1.default.mkdirSync(OUTPUT_DIR, { recursive: true });
         console.log(`[PdfService] 📁 Diretório de saída criado: ${OUTPUT_DIR}`);
     }
 }
-/**
- * Formata a data e hora atual no timezone de Brasília.
- */
 function formatDateBR() {
     return new Date().toLocaleString('pt-BR', {
         timeZone: 'America/Sao_Paulo',
@@ -41,43 +63,131 @@ function formatDateBR() {
         second: '2-digit',
     });
 }
+function contentWidth(doc) {
+    return doc.page.width - MARGIN * 2;
+}
 /**
- * Desenha uma linha separadora horizontal no PDF.
+ * Garante espaço suficiente antes de desenhar um bloco. Se não houver
+ * espaço até a margem inferior, cria uma nova página.
+ * É essa checagem — ausente na versão anterior — que evitava o
+ * PDFKit criar páginas extras vazias por overflow descontrolado.
  */
-function drawDivider(doc, color = '#D0D0D0') {
+function ensureSpace(doc, neededHeight) {
+    const bottomLimit = doc.page.height - doc.page.margins.bottom;
+    if (doc.y + neededHeight > bottomLimit) {
+        doc.addPage();
+    }
+}
+/**
+ * Desenha uma linha divisória fina na cor secundária (laranja).
+ */
+function drawDivider(doc, color = COLORS.orange) {
+    const y = doc.y;
     doc
-        .moveTo(50, doc.y + 6)
-        .lineTo(doc.page.width - 50, doc.y + 6)
+        .moveTo(MARGIN, y)
+        .lineTo(doc.page.width - MARGIN, y)
         .strokeColor(color)
-        .lineWidth(0.5)
+        .lineWidth(1)
         .stroke();
-    doc.moveDown(0.8);
+    doc.y = y + 8;
 }
 /**
- * Renderiza um bloco de campo com rótulo em negrito e valor abaixo.
+ * Desenha o título de uma seção numerada: barra de fundo roxa
+ * com um pequeno acento laranja à esquerda e texto branco.
  */
-function drawField(doc, label, value) {
+function drawSectionTitle(doc, title) {
+    const width = contentWidth(doc);
+    const barHeight = 22;
+    ensureSpace(doc, barHeight + 40);
+    const y = doc.y;
+    doc.rect(MARGIN, y, width, barHeight).fill(COLORS.purple);
+    doc.rect(MARGIN, y, 5, barHeight).fill(COLORS.orange);
     doc
-        .fontSize(10)
-        .fillColor('#555555')
         .font('Helvetica-Bold')
-        .text(label.toUpperCase(), { continued: false });
-    doc
-        .fontSize(12)
-        .fillColor('#1A1A1A')
-        .font('Helvetica')
-        .text(value || 'Não informado', {
-        width: doc.page.width - 100,
-        align: 'left',
-    });
-    doc.moveDown(0.8);
+        .fontSize(11)
+        .fillColor(COLORS.white)
+        .text(title.toUpperCase(), MARGIN + 14, y + 6, { width: width - 24 });
+    // Posição definida de forma explícita (não relativa ao cursor pós-texto)
+    // — essa era a causa da sobreposição na versão anterior.
+    doc.y = y + barHeight + 10;
 }
 /**
- * Gera um arquivo PDF com os dados da anamnese do paciente.
- * Retorna o caminho absoluto do arquivo gerado.
- *
- * @param data - Dados coletados durante o fluxo de conversa
- * @returns    - Caminho absoluto do PDF salvo
+ * Calcula a altura total (rótulo + resposta) de um bloco pergunta/resposta
+ * para uma dada largura de coluna, sem desenhar nada na página.
+ */
+function heightOfQA(doc, question, answer, width) {
+    doc.font('Helvetica-Bold').fontSize(9.5);
+    const qHeight = doc.heightOfString(question, { width });
+    doc.font('Helvetica').fontSize(10);
+    const aHeight = doc.heightOfString(answer && answer.trim() ? answer : 'Não informado', { width });
+    return qHeight + aHeight + 3;
+}
+/**
+ * Renderiza uma pergunta/resposta em linha única (largura total).
+ */
+function drawQA(doc, question, answer) {
+    const width = contentWidth(doc);
+    const rowHeight = heightOfQA(doc, question, answer, width);
+    ensureSpace(doc, rowHeight + 10);
+    const startY = doc.y;
+    doc
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .fillColor(COLORS.orange)
+        .text(question, MARGIN, startY, { width });
+    doc
+        .font('Helvetica')
+        .fontSize(10)
+        .fillColor(COLORS.black)
+        .text(answer && answer.trim() ? answer : 'Não informado', MARGIN, doc.y, { width });
+    doc.y = startY + rowHeight + 6;
+}
+/**
+ * Renderiza duas perguntas lado a lado (2 colunas). A altura de ambas as
+ * colunas é medida ANTES de desenhar, e o cursor final é definido de
+ * forma explícita com base na coluna mais alta — isso é o que impede
+ * a segunda linha de sobrepor o conteúdo desta.
+ */
+function drawQARow(doc, left, right) {
+    const colWidth = (contentWidth(doc) - 16) / 2;
+    const leftHeight = heightOfQA(doc, left.question, left.answer, colWidth);
+    const rightHeight = heightOfQA(doc, right.question, right.answer, colWidth);
+    const rowHeight = Math.max(leftHeight, rightHeight);
+    ensureSpace(doc, rowHeight + 10);
+    const startY = doc.y;
+    const rightX = MARGIN + colWidth + 16;
+    // Coluna esquerda
+    doc
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .fillColor(COLORS.orange)
+        .text(left.question, MARGIN, startY, { width: colWidth });
+    doc
+        .font('Helvetica')
+        .fontSize(10)
+        .fillColor(COLORS.black)
+        .text(left.answer && left.answer.trim() ? left.answer : 'Não informado', MARGIN, doc.y, {
+        width: colWidth,
+    });
+    // Coluna direita — sempre parte do mesmo startY da esquerda
+    doc
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .fillColor(COLORS.orange)
+        .text(right.question, rightX, startY, { width: colWidth });
+    doc
+        .font('Helvetica')
+        .fontSize(10)
+        .fillColor(COLORS.black)
+        .text(right.answer && right.answer.trim() ? right.answer : 'Não informado', rightX, doc.y, {
+        width: colWidth,
+    });
+    // Cursor final único, baseado na maior das duas colunas
+    doc.y = startY + rowHeight + 8;
+}
+/**
+ * Gera um arquivo PDF com os dados da anamnese do paciente,
+ * seguindo o layout e as perguntas da ficha_correta.pdf da Dycom.
  */
 async function generateAnamnesisPdf(data) {
     ensureOutputDir();
@@ -93,9 +203,10 @@ async function generateAnamnesisPdf(data) {
     return new Promise((resolve, reject) => {
         const doc = new pdfkit_1.default({
             size: 'A4',
-            margins: { top: 50, bottom: 60, left: 50, right: 50 },
+            margins: { top: 50, bottom: 60, left: MARGIN, right: MARGIN },
+            bufferPages: true, // necessário para desenhar o rodapé em todas as páginas no final
             info: {
-                Title: 'Ficha de Anamnese Médica — Dycom',
+                Title: 'Anamnese Odontológica — Dycom',
                 Author: 'Dycom Bot',
                 Subject: `Anamnese de ${data.fullName ?? 'Paciente'}`,
                 CreationDate: new Date(),
@@ -103,94 +214,197 @@ async function generateAnamnesisPdf(data) {
         });
         const writeStream = fs_1.default.createWriteStream(filePath);
         doc.pipe(writeStream);
-        // ----------------------------------------------------------
-        // CABEÇALHO
-        // ----------------------------------------------------------
         const pageWidth = doc.page.width;
-        const margin = 50;
-        const headerHeight = 70;
-        // Fundo azul escuro no cabeçalho
-        doc.rect(0, 0, pageWidth, headerHeight).fill('#1A3C5E');
-        // Título principal
+        const cw = contentWidth(doc);
+        // ----------------------------------------------------------
+        // CABEÇALHO DA CLÍNICA (fundo roxo, "DYCOM" em laranja)
+        // ----------------------------------------------------------
+        const headerHeight = 80;
+        doc.rect(0, 0, pageWidth, headerHeight).fill(COLORS.purple);
         doc
+            .font('Helvetica-Bold')
             .fontSize(20)
-            .fillColor('#FFFFFF')
-            .font('Helvetica-Bold')
-            .text('DYCOM', margin, 18, { continued: true })
+            .fillColor(COLORS.orange)
+            .text(CLINIC_INFO.nome, MARGIN, 12, { continued: true })
             .font('Helvetica')
-            .fontSize(13)
-            .fillColor('#A8C8E8')
-            .text('  •  Ficha de Anamnese Médica', { align: 'left' });
-        // Subtítulo
+            .fontSize(12)
+            .fillColor(COLORS.white)
+            .text(`   ${CLINIC_INFO.slogan}`, { continued: false });
         doc
-            .fontSize(9)
-            .fillColor('#C8DCF0')
             .font('Helvetica')
-            .text('Sistema de Coleta Digital de Anamnese via WhatsApp', margin, 44);
-        doc.moveDown(3.5);
+            .fontSize(8.5)
+            .fillColor(COLORS.white)
+            .text(CLINIC_INFO.responsavelTecnico, MARGIN, 36, { width: cw })
+            .text(CLINIC_INFO.endereco, MARGIN, 48, { width: cw })
+            .text(`${CLINIC_INFO.horario}   •   ${CLINIC_INFO.instagram}   •   WhatsApp: ${CLINIC_INFO.whatsappPacientes}`, MARGIN, 60, { width: cw });
+        doc.y = headerHeight + 14;
         // ----------------------------------------------------------
-        // DATA E HORA DE PREENCHIMENTO
+        // TÍTULO DO DOCUMENTO + DATA DE PREENCHIMENTO
         // ----------------------------------------------------------
-        const fillDate = formatDateBR();
         doc
-            .rect(margin, doc.y, pageWidth - margin * 2, 28)
-            .fill('#EBF3FA');
+            .font('Helvetica-Bold')
+            .fontSize(14)
+            .fillColor(COLORS.purple)
+            .text('ANAMNESE ODONTOLÓGICA', MARGIN, doc.y, { width: cw, align: 'center' });
+        doc.y += 4;
         doc
+            .font('Helvetica-Oblique')
+            .fontSize(8.5)
+            .fillColor(COLORS.grayText)
+            .text(`Preenchido em: ${formatDateBR()}`, MARGIN, doc.y, {
+            width: cw,
+            align: 'center',
+        });
+        doc.y += 16;
+        // ----------------------------------------------------------
+        // BLOCO: PACIENTE / PROFISSIONAL
+        // ----------------------------------------------------------
+        drawQARow(doc, { question: 'PACIENTE — NOME', answer: data.fullName }, { question: 'DATA DE NASCIMENTO', answer: data.dob });
+        drawQARow(doc, { question: 'DR.(A) SOLICITANTE', answer: data.dentist }, { question: 'CANAL DE ATENDIMENTO', answer: data.canalAtendimento ?? 'WhatsApp' });
+        doc.y += 6;
+        // ----------------------------------------------------------
+        // 1. SINTOMAS E DOR
+        // ----------------------------------------------------------
+        drawSectionTitle(doc, '1. Sintomas e Dor');
+        const dorAtual = data.pain === 'Sim' && data.painIntensity
+            ? `Sim (Intensidade: ${data.painIntensity}/10)`
+            : data.pain;
+        drawQARow(doc, { question: 'Sente dor ou desconforto atualmente?', answer: dorAtual }, { question: 'Onde sente a dor?', answer: data.painLocation });
+        drawQARow(doc, { question: 'Sente sensibilidade nos dentes?', answer: data.toothSensitivity }, { question: 'Sente estalos ou dor na articulação (ATM)?', answer: data.jointSounds });
+        doc.y += 6;
+        // ----------------------------------------------------------
+        // 2. HISTÓRICO ODONTOLÓGICO E MÉDICO
+        // ----------------------------------------------------------
+        drawSectionTitle(doc, '2. Histórico Odontológico e Médico');
+        drawQARow(doc, { question: 'Já fez tratamento de canal?', answer: data.rootCanal }, { question: 'Já fez extração de algum dente?', answer: data.extraction });
+        drawQARow(doc, { question: 'Já sofreu trauma nos dentes ou na face?', answer: data.trauma }, { question: 'Já realizou cirurgia facial/boca/maxilares/ortognática?', answer: data.facialSurgery });
+        drawQARow(doc, { question: 'Já realizou radioterapia em cabeça e pescoço?', answer: data.radiotherapy }, { question: 'Uso de medicamentos para doenças ósseas?', answer: data.boneMedication });
+        const alergias = (data.allergies === 'Medicamentos' || data.allergies === 'Outras') && data.allergiesDetails
+            ? `${data.allergies} — ${data.allergiesDetails}`
+            : data.allergies;
+        drawQARow(doc, { question: 'Possui alergias?', answer: alergias }, { question: 'Medicamentos em uso', answer: data.medications });
+        doc.y += 6;
+        // ----------------------------------------------------------
+        // 3. APARELHOS, PRÓTESES E IMPLANTES
+        // ----------------------------------------------------------
+        drawSectionTitle(doc, '3. Aparelhos, Próteses e Implantes');
+        drawQARow(doc, { question: 'Usa aparelho ortodôntico?', answer: data.orthodonticAppliance }, { question: 'Usa prótese dentária?', answer: data.denture });
+        drawQARow(doc, { question: 'Possui implantes dentários?', answer: data.implants }, { question: 'Possui coroas, pontes ou facetas?', answer: data.crowns });
+        drawQA(doc, 'Possui placas, parafusos ou outro material metálico na face?', data.metalPlates);
+        doc.y += 6;
+        // ----------------------------------------------------------
+        // 4. INFORMAÇÕES IMPORTANTES PARA O EXAME
+        // ----------------------------------------------------------
+        drawSectionTitle(doc, '4. Informações Importantes para o Exame');
+        drawQARow(doc, { question: 'Existe possibilidade de gravidez?', answer: data.pregnancy }, { question: 'Possui reflexo de vômito/ânsia durante exames?', answer: data.gagReflex });
+        drawQARow(doc, { question: 'Dificuldade para abrir/manter a boca aberta?', answer: data.mouthOpening }, { question: 'Dificuldade para permanecer imóvel durante o exame?', answer: data.immobility });
+        drawQARow(doc, { question: 'Possui tremores (Parkinson ou outra condição)?', answer: data.tremors }, { question: 'Possui claustrofobia ou medo de ambientes fechados?', answer: data.claustrophobia });
+        drawQARow(doc, { question: 'Utiliza cadeira de rodas ou necessita de auxílio para locomoção?', answer: data.locomotion }, { question: 'Possui alguma necessidade especial (TEA, síndrome, etc.)?', answer: data.specialNeeds });
+        drawQA(doc, 'Outra informação importante para nossa equipe?', data.otherInfo);
+        doc.y += 6;
+        // ----------------------------------------------------------
+        // OBSERVAÇÕES ADICIONAIS / SUSPEITA CLÍNICA DIAGNÓSTICA
+        // ----------------------------------------------------------
+        drawSectionTitle(doc, 'Observações Adicionais / Suspeita Clínica Diagnóstica');
+        const notesText = data.clinicalNotes && data.clinicalNotes.trim()
+            ? data.clinicalNotes
+            : 'Nenhuma observação registrada.';
+        const notesHeight = doc.font('Helvetica').fontSize(10).heightOfString(notesText, { width: cw });
+        ensureSpace(doc, notesHeight + 20);
+        doc
+            .font('Helvetica')
+            .fontSize(10)
+            .fillColor(COLORS.black)
+            .text(notesText, MARGIN, doc.y, { width: cw });
+        doc.y += 16;
+        // ----------------------------------------------------------
+        // DECLARAÇÃO
+        // ----------------------------------------------------------
+        const declaracao = 'Declaro que as informações acima são verdadeiras e completas, estando ciente de que a omissão de dados ' +
+            '(como gravidez, medicamentos e cirurgias) poderá comprometer a segurança e a adequada realização do exame. ' +
+            'O paciente aceitou este termo durante o preenchimento digital via WhatsApp.';
+        const declaracaoHeight = doc.font('Helvetica-Oblique').fontSize(9).heightOfString(declaracao, { width: cw });
+        ensureSpace(doc, declaracaoHeight + 70); // reserva espaço também para as assinaturas
+        drawDivider(doc);
+        doc
+            .font('Helvetica-Oblique')
             .fontSize(9)
-            .fillColor('#1A3C5E')
-            .font('Helvetica-Bold')
-            .text(`📅  Preenchido em: ${fillDate}`, margin + 10, doc.y - 22, { width: pageWidth - margin * 2 - 20 });
-        doc.moveDown(1.8);
+            .fillColor(COLORS.grayText)
+            .text(declaracao, MARGIN, doc.y, { width: cw, align: 'justify' });
+        doc.y += 30;
         // ----------------------------------------------------------
-        // SEÇÃO: DADOS PESSOAIS
+        // ASSINATURAS (Paciente / Profissional)
         // ----------------------------------------------------------
+        ensureSpace(doc, 50);
+        const sigY = doc.y;
+        const sigColWidth = cw / 2 - 10;
         doc
-            .fontSize(13)
-            .fillColor('#1A3C5E')
-            .font('Helvetica-Bold')
-            .text('1. DADOS PESSOAIS');
-        drawDivider(doc, '#1A3C5E');
-        drawField(doc, 'Nome Completo', data.fullName ?? 'Não informado');
-        drawField(doc, 'Data de Nascimento / Idade', data.age ?? 'Não informado');
-        doc.moveDown(0.5);
-        // ----------------------------------------------------------
-        // SEÇÃO: QUEIXA PRINCIPAL
-        // ----------------------------------------------------------
-        doc
-            .fontSize(13)
-            .fillColor('#1A3C5E')
-            .font('Helvetica-Bold')
-            .text('2. QUEIXA PRINCIPAL / SINTOMAS');
-        drawDivider(doc, '#1A3C5E');
-        drawField(doc, 'Sintomas e Queixa Atual', data.symptoms ?? 'Não informado');
-        doc.moveDown(0.5);
-        // ----------------------------------------------------------
-        // SEÇÃO: HISTÓRICO MÉDICO
-        // ----------------------------------------------------------
-        doc
-            .fontSize(13)
-            .fillColor('#1A3C5E')
-            .font('Helvetica-Bold')
-            .text('3. HISTÓRICO MÉDICO E ALERGIAS');
-        drawDivider(doc, '#1A3C5E');
-        drawField(doc, 'Doenças Pré-existentes, Alergias e Medicamentos de Uso Contínuo', data.medicalHistory ?? 'Não informado');
-        doc.moveDown(1);
-        // ----------------------------------------------------------
-        // RODAPÉ
-        // ----------------------------------------------------------
-        const footerY = doc.page.height - 55;
-        doc
-            .moveTo(margin, footerY)
-            .lineTo(pageWidth - margin, footerY)
-            .strokeColor('#1A3C5E')
+            .moveTo(MARGIN, sigY)
+            .lineTo(MARGIN + sigColWidth, sigY)
+            .strokeColor(COLORS.orange)
             .lineWidth(1)
             .stroke();
         doc
-            .fontSize(8)
-            .fillColor('#888888')
             .font('Helvetica')
-            .text('Este documento foi gerado automaticamente pelo sistema Dycom Bot via WhatsApp.\n' +
-            'As informações contidas nesta ficha foram fornecidas pelo próprio paciente e devem ser verificadas pelo profissional de saúde.', margin, footerY + 8, { width: pageWidth - margin * 2, align: 'center' });
+            .fontSize(8.5)
+            .fillColor(COLORS.grayText)
+            .text('Assinatura do Paciente ou Responsável', MARGIN, sigY + 5, {
+            width: sigColWidth,
+            align: 'center',
+        });
+        const rightSigX = MARGIN + sigColWidth + 20;
+        doc
+            .moveTo(rightSigX, sigY)
+            .lineTo(rightSigX + sigColWidth, sigY)
+            .strokeColor(COLORS.orange)
+            .lineWidth(1)
+            .stroke();
+        doc
+            .font('Helvetica')
+            .fontSize(8.5)
+            .fillColor(COLORS.grayText)
+            .text('Carimbo e Assinatura do Profissional', rightSigX, sigY + 5, {
+            width: sigColWidth,
+            align: 'center',
+        });
+        // ----------------------------------------------------------
+        // RODAPÉ — desenhado em todas as páginas realmente geradas,
+        // ao final (bufferPages evita que isso crie páginas novas).
+        //
+        // IMPORTANTE: o rodapé fica posicionado dentro da margem inferior
+        // da página (margins.bottom). Se desenharmos texto ali com a margem
+        // "ativa", o PDFKit interpreta como estouro de área e cria
+        // automaticamente uma página em branco para "continuar o fluxo".
+        // Por isso zeramos margins.bottom temporariamente enquanto
+        // desenhamos o rodapé, e restauramos o valor logo em seguida.
+        // ----------------------------------------------------------
+        const pageRange = doc.bufferedPageRange();
+        const originalBottomMargin = doc.page.margins.bottom;
+        for (let i = pageRange.start; i < pageRange.start + pageRange.count; i++) {
+            doc.switchToPage(i);
+            doc.page.margins.bottom = 0;
+            const footerY = doc.page.height - 45;
+            doc
+                .moveTo(MARGIN, footerY)
+                .lineTo(pageWidth - MARGIN, footerY)
+                .strokeColor(COLORS.orange)
+                .lineWidth(1)
+                .stroke();
+            doc
+                .font('Helvetica')
+                .fontSize(7.5)
+                .fillColor(COLORS.grayText)
+                .text(`Documento gerado automaticamente pelo sistema Dycom Bot via WhatsApp. ${CLINIC_INFO.observacaoEstacionamento}`, MARGIN, footerY + 6, { width: cw, align: 'center', lineBreak: false });
+            doc
+                .fontSize(7)
+                .fillColor(COLORS.grayText)
+                .text(`Página ${i + 1} de ${pageRange.count}`, MARGIN, doc.page.height - 22, {
+                width: cw,
+                align: 'center',
+                lineBreak: false,
+            });
+            doc.page.margins.bottom = originalBottomMargin;
+        }
         // ----------------------------------------------------------
         // FINALIZAÇÃO
         // ----------------------------------------------------------
@@ -211,9 +425,6 @@ async function generateAnamnesisPdf(data) {
 }
 /**
  * Remove um arquivo PDF do disco após o envio bem-sucedido.
- * Não lança erro caso o arquivo não exista.
- *
- * @param filePath - Caminho absoluto do arquivo a remover
  */
 function cleanupPdf(filePath) {
     try {

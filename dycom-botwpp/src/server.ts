@@ -5,6 +5,7 @@
 import express, { Application, Request, Response, NextFunction } from 'express';
 import { env } from './config/env';
 import { verifyWebhook, receiveWebhook } from './controllers/webhook.controller';
+import { generateAnamnesisPdf } from './services/pdf.service';
 
 /**
  * Inicializa e configura a aplicação Express.
@@ -40,14 +41,15 @@ function createApp(): Application {
    * Endpoint de verificação do Webhook pela Meta.
    * Chamado uma única vez durante a configuração no painel de desenvolvedor.
    */
-  app.get('/webhook', verifyWebhook);
+  app.get('/', verifyWebhook);
 
   /**
    * POST /webhook
    * Endpoint principal que recebe todos os eventos do WhatsApp (mensagens,
    * status, etc.) enviados pela Meta em tempo real.
    */
-  app.post('/webhook', receiveWebhook);
+  //app.post('/', tempGeneratePdf);
+  app.post('/', receiveWebhook);
 
   // ----------------------------------------------------------
   // Rota de health check
@@ -106,25 +108,20 @@ function createApp(): Application {
  */
 async function bootstrap(): Promise<void> {
   console.log('');
-  console.log('╔══════════════════════════════════════════╗');
-  console.log('║      🏥 DYCOM — WhatsApp Anamnese Bot    ║');
-  console.log('╚══════════════════════════════════════════╝');
+  console.log('╔════════════════════════════════════════╗');
+  console.log('║      DYCOM — WhatsApp Anamnese Bot     ║');
+  console.log('╚════════════════════════════════════════╝');
   console.log('');
 
   try {
     const app = createApp();
 
     app.listen(env.PORT, () => {
-      console.log(`[Server] ✅ Servidor iniciado na porta ${env.PORT}`);
-      console.log(`[Server] 🔗 Webhook endpoint: POST http://localhost:${env.PORT}/webhook`);
-      console.log(`[Server] 🔍 Verify endpoint:  GET  http://localhost:${env.PORT}/webhook`);
-      console.log(`[Server] 💚 Health check:     GET  http://localhost:${env.PORT}/health`);
-      console.log('');
-      console.log('[Server] 📱 Aguardando mensagens do WhatsApp...');
+      console.log(`Servidor iniciado na porta ${env.PORT}`);
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[Server] 💥 Falha crítica na inicialização: ${message}`);
+    console.error(`Falha na inicialização: ${message}`);
     process.exit(1);
   }
 }
@@ -134,26 +131,44 @@ async function bootstrap(): Promise<void> {
 // ----------------------------------------------------------
 
 process.on('SIGTERM', () => {
-  console.log('\n[Server] 🛑 SIGTERM recebido — encerrando servidor...');
+  console.log('\n[Server] SIGTERM recebido — encerrando servidor...');
   process.exit(0);
 });
 
 process.on('SIGINT', () => {
-  console.log('\n[Server] 🛑 SIGINT recebido — encerrando servidor...');
+  console.log('\n[Server] SIGINT recebido — encerrando servidor...');
   process.exit(0);
 });
 
 process.on('uncaughtException', (error: Error) => {
-  console.error(`[Server] 💥 Exceção não capturada: ${error.message}`);
+  console.error(`[Server] Exceção não capturada: ${error.message}`);
   console.error(error.stack);
   process.exit(1);
 });
 
 process.on('unhandledRejection', (reason: unknown) => {
   const message = reason instanceof Error ? reason.message : String(reason);
-  console.error(`[Server] 💥 Promise rejeitada sem tratamento: ${message}`);
+  console.error(`[Server] Promise rejeitada sem tratamento: ${message}`);
   process.exit(1);
 });
 
 // Inicia o servidor
 void bootstrap();
+
+
+// --- TEMPORÁRIO ---
+// async function tempGeneratePdf(req: Request, res: Response) {
+//   try {
+//     const filePath = await generateAnamnesisPdf({
+//       fullName: 'Teste Temporário',
+//       dob: '01/01/2000',
+//       dentist: 'Dr. Teste',
+//       pain: 'Não'
+//     });
+//     console.log(`[Temp] PDF gerado em: ${filePath}`);
+//     res.status(200).json({ message: 'PDF gerado temporariamente', path: filePath });
+//   } catch (error) {
+//     console.error(error);
+//     res.status(500).json({ error: String(error) });
+//   }
+// }

@@ -7,6 +7,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.sendTextMessage = sendTextMessage;
+exports.sendInteractiveButtons = sendInteractiveButtons;
+exports.sendInteractiveList = sendInteractiveList;
 exports.sendDocumentToClinic = sendDocumentToClinic;
 exports.sendClinicNotification = sendClinicNotification;
 const axios_1 = __importDefault(require("axios"));
@@ -48,14 +50,89 @@ async function sendTextMessage(to, text) {
     };
     try {
         const response = await metaClient.post('/messages', body);
-        console.log(`[MetaService] ✅ Mensagem de texto enviada para ${to}`);
         return response.data;
     }
     catch (error) {
         const message = axios_1.default.isAxiosError(error)
             ? JSON.stringify(error.response?.data ?? error.message)
             : String(error);
-        console.error(`[MetaService] ❌ Falha ao enviar mensagem de texto para ${to}: ${message}`);
+        console.error(`Falha ao enviar mensagem de texto para ${to}: ${message}`);
+        throw error;
+    }
+}
+/**
+ * Envia uma mensagem com botões interativos para um número de telefone.
+ *
+ * @param to       - Número de destino
+ * @param bodyText - Texto principal da mensagem
+ * @param buttons  - Array de strings (títulos dos botões, máx 20 chars, máx 3 botões)
+ */
+async function sendInteractiveButtons(to, bodyText, buttons) {
+    const actionButtons = buttons.slice(0, 3).map((title, index) => ({
+        type: 'reply',
+        reply: {
+            id: `btn_${index}_${title.replace(/\s+/g, '').substring(0, 10)}`,
+            title: title.substring(0, 20),
+        },
+    }));
+    const body = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'interactive',
+        interactive: {
+            type: 'button',
+            body: { text: bodyText },
+            action: { buttons: actionButtons },
+        },
+    };
+    try {
+        const response = await metaClient.post('/messages', body);
+        return response.data;
+    }
+    catch (error) {
+        const message = axios_1.default.isAxiosError(error)
+            ? JSON.stringify(error.response?.data ?? error.message)
+            : String(error);
+        throw error;
+    }
+}
+/**
+ * Envia uma mensagem com lista interativa para um número de telefone.
+ *
+ * @param to         - Número de destino
+ * @param bodyText   - Texto principal da mensagem
+ * @param buttonText - Texto do botão que abre a lista
+ * @param rows       - Opções da lista (ID e Título)
+ */
+async function sendInteractiveList(to, bodyText, buttonText, rows) {
+    const body = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'interactive',
+        interactive: {
+            type: 'list',
+            body: { text: bodyText },
+            action: {
+                button: buttonText.substring(0, 20),
+                sections: [
+                    {
+                        title: 'Opções',
+                        rows: rows.map(r => ({ id: r.id, title: r.title.substring(0, 24) })),
+                    },
+                ],
+            },
+        },
+    };
+    try {
+        const response = await metaClient.post('/messages', body);
+        return response.data;
+    }
+    catch (error) {
+        const message = axios_1.default.isAxiosError(error)
+            ? JSON.stringify(error.response?.data ?? error.message)
+            : String(error);
         throw error;
     }
 }
@@ -83,14 +160,12 @@ async function uploadMedia(filePath, mimeType) {
             },
             timeout: 30000,
         });
-        console.log(`[MetaService] ✅ Mídia enviada — ID: ${response.data.id}`);
         return response.data.id;
     }
     catch (error) {
         const message = axios_1.default.isAxiosError(error)
             ? JSON.stringify(error.response?.data ?? error.message)
             : String(error);
-        console.error(`[MetaService] ❌ Falha no upload de mídia: ${message}`);
         throw error;
     }
 }

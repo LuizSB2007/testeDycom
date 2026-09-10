@@ -34,17 +34,11 @@ export function verifyWebhook(req: Request, res: Response): void {
   const token = req.query['hub.verify_token'] as string | undefined;
   const challenge = req.query['hub.challenge'] as string | undefined;
 
-  console.log(
-    `[WebhookController] 🔍 GET /webhook — mode: "${mode}", token: "${token}"`
-  );
-
   if (mode === 'subscribe' && token === env.WEBHOOK_VERIFY_TOKEN) {
-    console.log('[WebhookController] ✅ Webhook verificado com sucesso.');
     res.status(200).send(challenge);
     return;
   }
 
-  console.warn('[WebhookController] ⛔ Falha na verificação do Webhook — token inválido ou mode incorreto.');
   res.sendStatus(403);
 }
 
@@ -73,7 +67,7 @@ export async function receiveWebhook(req: Request, res: Response): Promise<void>
 
   // Validação básica: verifica se o payload tem a estrutura esperada
   if (!isValidMetaPayload(body)) {
-    console.warn('[WebhookController] ⚠️  Payload recebido não é um evento WhatsApp válido. Ignorado.');
+    res.send('Payload recebido não é um evento WhatsApp válido. Ignorado.');
     return;
   }
 
@@ -96,28 +90,18 @@ export async function receiveWebhook(req: Request, res: Response): Promise<void>
       }
 
       for (const message of value.messages) {
-        // Processa somente mensagens de texto de usuários
         if (!isUserTextMessage(message)) {
-          console.log(
-            `[WebhookController] ⏩ Mensagem do tipo "${message.type}" de ${message.from} ignorada.`
-          );
           continue;
         }
 
         const from = message.from;
-        const text = message.text?.body ?? '';
-
-        console.log(
-          `[WebhookController] 📩 Mensagem recebida de ${from}: "${text}" | ` +
-          `Sessões ativas: ${getActiveSessionCount()}`
-        );
+        const text = extractMessageText(message);
+        const imageId = message.image?.id;
 
         // Processa a mensagem de forma assíncrona sem bloquear o loop
-        processMessage(from, text).catch((error: unknown) => {
+        processMessage(from, text, imageId).catch((error: unknown) => {
           const msg = error instanceof Error ? error.message : String(error);
-          console.error(
-            `[WebhookController] ❌ Erro não tratado ao processar mensagem de ${from}: ${msg}`
-          );
+          console.error(`[Webhook] Erro ao processar mensagem: ${msg}`);
         });
       }
     }
@@ -162,10 +146,35 @@ function isValidMetaPayload(body: unknown): body is MetaWebhookPayload {
  */
 function isUserTextMessage(
   message: MetaInboundMessage
-): message is MetaInboundMessage & { text: { body: string } } {
-  return (
-    message.type === 'text' &&
-    typeof message.text?.body === 'string' &&
-    message.text.body.trim().length > 0
-  );
+): message is MetaInboundMessage & { text?: { body: string }; interactive?: any; image?: { id: string; mime_type: string } } {
+  if (message.type === 'text') {
+    return typeof message.text?.body === 'string' && message.text.body.trim().length > 0;
+  }
+  if (message.type === 'interactive') {
+    return true;
+  }
+  if (message.type === 'image') {
+    return !!message.image?.id;
+  }
+  return false;
+}
+
+/**
+ * Extrai o texto da mensagem, seja ela de texto simples ou interativa.
+ */
+function extractMessageText(message: MetaInboundMessage): string {
+  if (message.type === 'text' && message.text) {
+    return message.text.body.trim();
+  }
+
+  if (message.type === 'interactive' && message.interactive) {
+    if (message.interactive.type === 'button_reply') {
+      return message.interactive.button_reply?.title?.trim() ?? '';
+    }
+    if (message.interactive.type === 'list_reply') {
+      return message.interactive.list_reply?.title?.trim() ?? '';
+    }
+  }
+
+  return '';
 }

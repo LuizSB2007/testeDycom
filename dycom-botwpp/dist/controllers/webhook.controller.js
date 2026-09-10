@@ -26,13 +26,10 @@ function verifyWebhook(req, res) {
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
-    console.log(`[WebhookController] 🔍 GET /webhook — mode: "${mode}", token: "${token}"`);
     if (mode === 'subscribe' && token === env_1.env.WEBHOOK_VERIFY_TOKEN) {
-        console.log('[WebhookController] ✅ Webhook verificado com sucesso.');
         res.status(200).send(challenge);
         return;
     }
-    console.warn('[WebhookController] ⛔ Falha na verificação do Webhook — token inválido ou mode incorreto.');
     res.sendStatus(403);
 }
 // ------------------------------------------------------------------
@@ -57,7 +54,7 @@ async function receiveWebhook(req, res) {
     const body = req.body;
     // Validação básica: verifica se o payload tem a estrutura esperada
     if (!isValidMetaPayload(body)) {
-        console.warn('[WebhookController] ⚠️  Payload recebido não é um evento WhatsApp válido. Ignorado.');
+        res.send('Payload recebido não é um evento WhatsApp válido. Ignorado.');
         return;
     }
     const payload = body;
@@ -75,19 +72,15 @@ async function receiveWebhook(req, res) {
                 continue;
             }
             for (const message of value.messages) {
-                // Processa somente mensagens de texto de usuários
                 if (!isUserTextMessage(message)) {
-                    console.log(`[WebhookController] ⏩ Mensagem do tipo "${message.type}" de ${message.from} ignorada.`);
                     continue;
                 }
                 const from = message.from;
-                const text = message.text?.body ?? '';
-                console.log(`[WebhookController] 📩 Mensagem recebida de ${from}: "${text}" | ` +
-                    `Sessões ativas: ${(0, flow_service_1.getActiveSessionCount)()}`);
+                const text = extractMessageText(message);
                 // Processa a mensagem de forma assíncrona sem bloquear o loop
                 (0, flow_service_1.processMessage)(from, text).catch((error) => {
                     const msg = error instanceof Error ? error.message : String(error);
-                    console.error(`[WebhookController] ❌ Erro não tratado ao processar mensagem de ${from}: ${msg}`);
+                    console.error(`[Webhook] ❌ Erro ao processar mensagem: ${msg}`);
                 });
             }
         }
@@ -124,8 +117,29 @@ function isValidMetaPayload(body) {
  * @returns       - true se for uma mensagem de texto válida de usuário
  */
 function isUserTextMessage(message) {
-    return (message.type === 'text' &&
-        typeof message.text?.body === 'string' &&
-        message.text.body.trim().length > 0);
+    if (message.type === 'text') {
+        return typeof message.text?.body === 'string' && message.text.body.trim().length > 0;
+    }
+    if (message.type === 'interactive') {
+        return true;
+    }
+    return false;
+}
+/**
+ * Extrai o texto da mensagem, seja ela de texto simples ou interativa.
+ */
+function extractMessageText(message) {
+    if (message.type === 'text' && message.text) {
+        return message.text.body.trim();
+    }
+    if (message.type === 'interactive' && message.interactive) {
+        if (message.interactive.type === 'button_reply') {
+            return message.interactive.button_reply?.title?.trim() ?? '';
+        }
+        if (message.interactive.type === 'list_reply') {
+            return message.interactive.list_reply?.title?.trim() ?? '';
+        }
+    }
+    return '';
 }
 //# sourceMappingURL=webhook.controller.js.map
